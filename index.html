@@ -1176,7 +1176,9 @@ function updateDayNotice() {
 }
 function renderSaleForm() {
   if (!document.getElementById('s-date').value) document.getElementById('s-date').value = todayStr();
-  renderSaleGrid(readSaleGrid()); // 入力中の値は残す
+  const st = readSaleGrid(); // 入力中の値は残す
+  if (!editingDate && !document.querySelector('#s-friends tr.fr-row')) st.friends = defaultFriendRows();
+  renderSaleGrid(st);
   updateSalePreview();
   updateDayNotice();
 }
@@ -1189,11 +1191,18 @@ function resetSaleForm() {
   document.getElementById('s-cancel').style.display = 'none';
   document.getElementById('s-date').disabled = false;
   document.getElementById('s-note').value = '';
-  renderSaleGrid({ vals: {}, friends: [] });
+  renderSaleGrid({ vals: {}, friends: defaultFriendRows() });
   updateSalePreview();
   updateDayNotice();
 }
-document.getElementById('s-date').addEventListener('change', updateDayNotice);
+// 日付を変えたとき、知り合いの行がまだ空なら、その月の前月に売上があった人に入れ替える
+document.getElementById('s-date').addEventListener('change', () => {
+  if (!editingDate) {
+    const st = readSaleGrid();
+    if (st.friends.every(f => String(f.amount).trim() === '' && !String(f.note).trim())) { st.friends = defaultFriendRows(); renderFriendRows(st.friends); }
+  }
+  updateDayNotice();
+});
 document.getElementById('s-cancel').addEventListener('click', resetSaleForm);
 
 // その日の記録(場所ごとに1件目)をまとめて開く
@@ -1427,6 +1436,25 @@ function dailySplitStats(rows, otherIds) {
   const m = rows.filter(r => r.mobile);
   return group('無人販売', 'var(--c1)', rows.filter(r => !r.mobile), false) + (m.length ? group('移動販売', 'var(--c2)', m, true) : '');
 }
+// 前の月に(無人販売で)売上があった知り合い
+function prevMonthSellerIds(y, m) {
+  const [py, pm] = stepMonth(y, m, -1);
+  const [f, t] = monthRange(py, pm);
+  const ids = [];
+  sales.forEach(x => {
+    if (x.date < f || x.date > t || isMobile(x.placeId)) return;
+    (x.extras || []).forEach(e => { if (toNum(e.amount) && sellerById(e.sellerId) && ids.indexOf(e.sellerId) === -1) ids.push(e.sellerId); });
+  });
+  return ids.sort((a, b) => sellerOrder(a) - sellerOrder(b));
+}
+// 入力欄の「知り合いの売上」に最初から出しておく行(前の月に売上があった人)
+function defaultFriendRows() {
+  if (saleMode === 'mobile') return [];
+  const d = document.getElementById('s-date').value || todayStr();
+  const [y, m] = d.split('-').map(Number);
+  const place = defaultFriendPlace();
+  return prevMonthSellerIds(y, m).map(id => ({ sellerId: id, amount: '', placeId: place, note: '' }));
+}
 function renderDaily() {
   const [from, to] = monthRange(dYear, dMonth);
   const now = new Date();
@@ -1441,7 +1469,9 @@ function renderDaily() {
   // 知り合いは人ごとに列を出す(その月0円の人は出さない)。並びはマスタの出品者の順
   const sellerSum = {};
   rows.forEach(r => Object.keys(r.sellers).forEach(id => { sellerSum[id] = (sellerSum[id] || 0) + r.sellers[id]; }));
-  const sIds = Object.keys(sellerSum).filter(id => sellerSum[id] !== 0).sort((a, b) => sellerOrder(a) - sellerOrder(b));
+  // 前の月に売上があった知り合いは、今月まだ0円でも列を出す(マスを押して入力できるように)
+  prevMonthSellerIds(dYear, dMonth).forEach(id => { if (!(id in sellerSum)) sellerSum[id] = 0; });
+  const sIds = Object.keys(sellerSum).filter(id => sellerSum[id] !== 0 || prevMonthSellerIds(dYear, dMonth).indexOf(id) !== -1).sort((a, b) => sellerOrder(a) - sellerOrder(b));
   document.getElementById('d-stats').innerHTML = dailySplitStats(rows, otherIds);
   const wrap = document.getElementById('d-table');
   if (rows.length === 0) { wrap.innerHTML = '<div class="empty-state">この月の記録はありません</div>'; return; }
